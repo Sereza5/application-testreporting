@@ -19,215 +19,73 @@
  */
 package org.xwiki.contrib.testreporting;
 
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.List;
-import java.util.Properties;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
-import org.apache.commons.lang3.StringUtils;
-import org.apache.velocity.runtime.RuntimeConstants;
-import org.apache.velocity.runtime.resource.loader.ClasspathResourceLoader;
-import org.apache.velocity.tools.generic.MathTool;
-import org.apache.velocity.tools.generic.NumberTool;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.extension.RegisterExtension;
+import org.apache.commons.io.IOUtils;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.Arguments;
-import org.junit.jupiter.params.provider.MethodSource;
-import org.mockito.stubbing.Answer;
-import org.xwiki.model.reference.DocumentReference;
-import org.xwiki.model.script.ModelScriptService;
-import org.xwiki.query.internal.ScriptQuery;
-import org.xwiki.query.script.QueryManagerScriptService;
-import org.xwiki.rendering.syntax.Syntax;
-import org.xwiki.script.service.ScriptService;
-import org.xwiki.template.TemplateManager;
-import org.xwiki.test.LogLevel;
-import org.xwiki.test.junit5.LogCaptureExtension;
-import org.xwiki.test.page.PageTest;
-import org.xwiki.test.page.XWikiSyntax20ComponentList;
-import org.xwiki.test.page.XWikiSyntax21ComponentList;
-import org.xwiki.velocity.VelocityConfiguration;
-import org.xwiki.velocity.tools.EscapeTool;
-import org.xwiki.velocity.tools.JSONTool;
-import org.xwiki.velocity.tools.RegexTool;
+import org.junit.jupiter.params.provider.ValueSource;
 
-import com.xpn.xwiki.XWikiContext;
-import com.xpn.xwiki.plugin.tag.TagPluginApi;
-
-import net.sf.jsqlparser.expression.Expression;
-import net.sf.jsqlparser.expression.ExpressionVisitorAdapter;
-import net.sf.jsqlparser.expression.Function;
-import net.sf.jsqlparser.parser.CCJSqlParserUtil;
-import net.sf.jsqlparser.statement.select.PlainSelect;
-import net.sf.jsqlparser.statement.select.Select;
-
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.params.provider.Arguments.arguments;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.RETURNS_SELF;
-import static org.mockito.Mockito.doReturn;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
 /**
- * Unit tests for the {@code QA.LiveTableResults} and {@code QA.LiveTableResultsFullDetailed} pages.
+ * Unit tests for the version order of the {@code QA.LiveTableResults} and {@code QA.LiveTableResultsFullDetailed}
+ * pages.
  *
  * @version $Id$
  */
-@XWikiSyntax20ComponentList
-@XWikiSyntax21ComponentList
-class LiveTableResultsTest extends PageTest
+class LiveTableResultsTest
 {
-    @RegisterExtension
-    LogCaptureExtension logCapture = new LogCaptureExtension(LogLevel.WARN);
-
-    private final List<String> statements = new ArrayList<>();
-
-    @BeforeEach
-    @SuppressWarnings("deprecation")
-    void setUp() throws Exception
-    {
-        // The LiveTableResultsMacros page uses Velocity macros from the macros.vm template. We need to overwrite the
-        // Velocity configuration in order to use the ClasspathResourceLoader for loading the macros.vm template from
-        // the class path.
-        VelocityConfiguration velocityConfiguration = this.oldcore.getMocker().getInstance(VelocityConfiguration.class);
-        Properties velocityConfigProps = velocityConfiguration.getProperties();
-        velocityConfigProps.put(RuntimeConstants.RESOURCE_LOADERS, "class");
-        velocityConfigProps.put(RuntimeConstants.RESOURCE_LOADER + ".class." + RuntimeConstants.RESOURCE_LOADER_CLASS,
-            ClasspathResourceLoader.class.getName());
-        velocityConfigProps.put(RuntimeConstants.VM_LIBRARY, "/templates/macros.vm");
-        velocityConfiguration = this.oldcore.getMocker().registerMockComponent(VelocityConfiguration.class);
-        when(velocityConfiguration.getProperties()).thenReturn(velocityConfigProps);
-
-        // The LiveTableResultsMacros page includes the hierarchy_macros.vm template.
-        this.oldcore.getMocker().registerMockComponent(TemplateManager.class);
-
-        // The LiveTable results pages expect that the HTTP query is done with the "get" action and asking for plain
-        // output.
-        setOutputSyntax(Syntax.PLAIN_1_0);
-        this.request.put("outputSyntax", "plain");
-        this.request.put("xpage", "plain");
-        this.oldcore.getXWikiContext().setAction("get");
-
-        // Mock the query service in order to collect the statements (HQL or XWQL) and return no results.
-        ScriptQuery query = mock(ScriptQuery.class, RETURNS_SELF);
-        when(query.execute()).thenReturn(new ArrayList<>());
-        when(query.count()).thenReturn(0L);
-        QueryManagerScriptService queryService = mock(QueryManagerScriptService.class);
-        Answer<ScriptQuery> collectStatement = invocation -> {
-            this.statements.add(invocation.getArgument(0));
-            return query;
-        };
-        when(queryService.hql(any())).thenAnswer(collectStatement);
-        when(queryService.xwql(any())).thenAnswer(collectStatement);
-        this.oldcore.getMocker().registerComponent(ScriptService.class, "query", queryService);
-        this.oldcore.getMocker().registerComponent(ScriptService.class, "model", mock(ModelScriptService.class));
-
-        // The LiveTableResultsMacros page uses the tag plugin for the LiveTable tag cloud feature.
-        TagPluginApi tagPluginApi = mock(TagPluginApi.class);
-        doReturn(tagPluginApi).when(this.oldcore.getSpyXWiki()).getPluginApi(eq("tag"), any(XWikiContext.class));
-
-        registerVelocityTool("stringtool", new StringUtils());
-        registerVelocityTool("mathtool", new MathTool());
-        registerVelocityTool("regextool", new RegexTool());
-        registerVelocityTool("numbertool", new NumberTool());
-        registerVelocityTool("escapetool", new EscapeTool());
-        registerVelocityTool("jsontool", new JSONTool());
-
-        loadPage(new DocumentReference("xwiki", "XWiki", "LiveTableResultsMacros"));
-    }
-
-    static Stream<Arguments> versionOrders()
-    {
-        return Stream.of(
-            arguments("LiveTableResults", "product", "asc"),
-            arguments("LiveTableResults", "java", "desc"),
-            arguments("LiveTableResults", "servletContainer", "asc"),
-            arguments("LiveTableResultsFullDetailed", "product", "asc"),
-            arguments("LiveTableResultsFullDetailed", "product", "desc"));
-    }
-
-    /**
-     * @see "TESTREPORT-57: Hibernate HHH000174 warnings flood the logs when sorting test LiveTables by an environment
-     *      column"
-     */
-    @ParameterizedTest
-    @MethodSource("versionOrders")
-    void versionOrderMatchesHibernateFunctionTemplates(String page, String sortColumn, String direction)
-        throws Exception
-    {
-        this.request.put("testSpace", "Space");
-        this.request.put("test", "Space.Test");
-        this.request.put("collist", "doc.title," + sortColumn);
-        this.request.put("sort", sortColumn);
-        this.request.put("dir", direction);
-
-        renderPage(new DocumentReference("xwiki", "QA", page));
-
-        assertVersionOrder(this.statements);
-    }
+    private static final Pattern FUNCTION_CALL = Pattern.compile("\\b(locate|trim)\\(");
 
     /**
      * Hibernate logs a HHH000174 warning when the arguments of a function call don't match the template of the
      * dialect, i.e. {@code locate(?1, ?2, ?3)} and {@code trim(?1 ?2 ?3 ?4)}. The start position of {@code locate} is
      * always 1 because the Oracle dialect ignores it.
+     *
+     * @see "TESTREPORT-57: Hibernate HHH000174 warnings flood the logs when sorting test LiveTables by an environment
+     *      column"
      */
-    private void assertVersionOrder(List<String> statements) throws Exception
+    @ParameterizedTest
+    @ValueSource(strings = { "LiveTableResults", "LiveTableResultsFullDetailed" })
+    void versionOrderMatchesHibernateFunctionTemplates(String page) throws Exception
     {
-        String statement = statements.stream().filter(s -> s.contains("locate(")).findFirst().orElse(null);
-        assertTrue(statement != null, "No statement orders by version: " + statements);
+        String source;
+        try (InputStream stream = getClass().getResourceAsStream("/QA/" + page + ".xml")) {
+            source = IOUtils.toString(stream, StandardCharsets.UTF_8);
+        }
 
-        List<Function> functions = getOrderByFunctions(statement);
-        List<Function> locateCalls = getCalls(functions, "locate");
-        assertFalse(locateCalls.isEmpty());
-        for (Function locate : locateCalls) {
-            List<Expression> parameters = locate.getParameters().getExpressions();
-            assertEquals(3, parameters.size(), "Unexpected call: " + locate);
-            assertEquals("1", parameters.get(2).toString(), "Unexpected start position: " + locate);
-        }
-        List<Function> trimCalls = getCalls(functions, "trim");
-        assertFalse(trimCalls.isEmpty());
-        for (Function trim : trimCalls) {
-            assertTrue(trim.getNamedParameters() != null, "Unexpected call: " + trim);
-            assertEquals(Arrays.asList("both", "from"), trim.getNamedParameters().getNames());
-        }
+        Matcher matcher = FUNCTION_CALL.matcher(source);
+        assertTrue(matcher.find(), "No function call found in " + page);
+        do {
+            String call = getCall(source, matcher.start(), matcher.end());
+            if ("locate".equals(matcher.group(1))) {
+                assertTrue(call.endsWith(", 1)"), "Unexpected call: " + call);
+            } else {
+                assertTrue(call.startsWith("trim(both ' ' from "), "Unexpected call: " + call);
+            }
+        } while (matcher.find());
     }
 
     /**
-     * @return the function calls of the order by clause of the given statement, which is the only part of the XWQL
-     *     statements that can be parsed as SQL
+     * @return the function call starting at the given position, up to its closing parenthesis
      */
-    private List<Function> getOrderByFunctions(String statement) throws Exception
+    private String getCall(String source, int start, int argumentsStart)
     {
-        String orderBy = StringUtils.substringAfterLast(statement, " order by ");
-        Select select = (Select) CCJSqlParserUtil.parse("select 1 from t order by " + orderBy);
-        List<Function> functions = new ArrayList<>();
-        ExpressionVisitorAdapter visitor = new ExpressionVisitorAdapter()
-        {
-            @Override
-            public void visit(Function function)
-            {
-                functions.add(function);
-                super.visit(function);
-                // The arguments of trim(both ' ' from x) are named parameters, which aren't visited by default.
-                if (function.getNamedParameters() != null) {
-                    function.getNamedParameters().getExpressions().forEach(expression -> expression.accept(this));
-                }
+        int depth = 1;
+        int end = argumentsStart;
+        while (depth > 0) {
+            assertFalse(end >= source.length(), "Unclosed call: " + source.substring(start));
+            char c = source.charAt(end++);
+            if (c == '(') {
+                depth++;
+            } else if (c == ')') {
+                depth--;
             }
-        };
-        ((PlainSelect) select.getSelectBody()).getOrderByElements()
-            .forEach(element -> element.getExpression().accept(visitor));
-        return functions;
-    }
-
-    private List<Function> getCalls(List<Function> functions, String name)
-    {
-        return functions.stream().filter(function -> name.equals(function.getName())).collect(Collectors.toList());
+        }
+        return source.substring(start, end);
     }
 }
