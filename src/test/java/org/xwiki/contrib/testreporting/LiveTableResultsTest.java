@@ -57,6 +57,7 @@ import org.xwiki.velocity.tools.RegexTool;
 import com.xpn.xwiki.XWikiContext;
 import com.xpn.xwiki.plugin.tag.TagPluginApi;
 
+import net.sf.jsqlparser.expression.Expression;
 import net.sf.jsqlparser.expression.ExpressionVisitorAdapter;
 import net.sf.jsqlparser.expression.Function;
 import net.sf.jsqlparser.parser.CCJSqlParserUtil;
@@ -174,7 +175,8 @@ class LiveTableResultsTest extends PageTest
 
     /**
      * Hibernate logs a HHH000174 warning when the arguments of a function call don't match the template of the
-     * dialect, i.e. {@code locate(?1, ?2, ?3)} and {@code trim(?1 ?2 ?3 ?4)}.
+     * dialect, i.e. {@code locate(?1, ?2, ?3)} and {@code trim(?1 ?2 ?3 ?4)}. The start position of {@code locate} is
+     * always 1 because the Oracle dialect ignores it.
      */
     private void assertVersionOrder(List<String> statements) throws Exception
     {
@@ -185,7 +187,9 @@ class LiveTableResultsTest extends PageTest
         List<Function> locateCalls = getCalls(functions, "locate");
         assertFalse(locateCalls.isEmpty());
         for (Function locate : locateCalls) {
-            assertEquals(3, locate.getParameters().getExpressions().size(), "Unexpected call: " + locate);
+            List<Expression> parameters = locate.getParameters().getExpressions();
+            assertEquals(3, parameters.size(), "Unexpected call: " + locate);
+            assertEquals("1", parameters.get(2).toString(), "Unexpected start position: " + locate);
         }
         List<Function> trimCalls = getCalls(functions, "trim");
         assertFalse(trimCalls.isEmpty());
