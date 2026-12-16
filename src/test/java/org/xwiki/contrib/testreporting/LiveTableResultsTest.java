@@ -36,7 +36,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
-import org.mockito.ArgumentCaptor;
+import org.mockito.stubbing.Answer;
 import org.xwiki.model.reference.DocumentReference;
 import org.xwiki.model.script.ModelScriptService;
 import org.xwiki.query.internal.ScriptQuery;
@@ -63,8 +63,6 @@ import net.sf.jsqlparser.parser.CCJSqlParserUtil;
 import net.sf.jsqlparser.statement.select.PlainSelect;
 import net.sf.jsqlparser.statement.select.Select;
 
-import static java.util.Collections.emptyList;
-import static java.util.Collections.singletonList;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -72,10 +70,8 @@ import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_SELF;
-import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -90,15 +86,15 @@ class LiveTableResultsTest extends PageTest
     @RegisterExtension
     LogCaptureExtension logCapture = new LogCaptureExtension(LogLevel.WARN);
 
-    private QueryManagerScriptService queryService;
+    private final List<String> statements = new ArrayList<>();
 
     @BeforeEach
     @SuppressWarnings("deprecation")
     void setUp() throws Exception
     {
         // The LiveTableResultsMacros page uses Velocity macros from the macros.vm template. We need to overwrite the
-        // Velocity configuration in order to use the ClasspathResourceLoader for loading the macros.vm template from the
-        // class path.
+        // Velocity configuration in order to use the ClasspathResourceLoader for loading the macros.vm template from
+        // the class path.
         VelocityConfiguration velocityConfiguration = this.oldcore.getMocker().getInstance(VelocityConfiguration.class);
         Properties velocityConfigProps = velocityConfiguration.getProperties();
         velocityConfigProps.put(RuntimeConstants.RESOURCE_LOADERS, "class");
@@ -118,14 +114,18 @@ class LiveTableResultsTest extends PageTest
         this.request.put("xpage", "plain");
         this.oldcore.getXWikiContext().setAction("get");
 
-        // Mock the query service in order to capture the statements and return no results.
+        // Mock the query service in order to collect the statements (HQL or XWQL) and return no results.
         ScriptQuery query = mock(ScriptQuery.class, RETURNS_SELF);
         when(query.execute()).thenReturn(new ArrayList<>());
         when(query.count()).thenReturn(0L);
-        this.queryService = mock(QueryManagerScriptService.class);
-        when(this.queryService.hql(any())).thenReturn(query);
-        when(this.queryService.xwql(any())).thenReturn(query);
-        this.oldcore.getMocker().registerComponent(ScriptService.class, "query", this.queryService);
+        QueryManagerScriptService queryService = mock(QueryManagerScriptService.class);
+        Answer<ScriptQuery> collectStatement = invocation -> {
+            this.statements.add(invocation.getArgument(0));
+            return query;
+        };
+        when(queryService.hql(any())).thenAnswer(collectStatement);
+        when(queryService.xwql(any())).thenAnswer(collectStatement);
+        this.oldcore.getMocker().registerComponent(ScriptService.class, "query", queryService);
         this.oldcore.getMocker().registerComponent(ScriptService.class, "model", mock(ModelScriptService.class));
 
         // The LiveTableResultsMacros page uses the tag plugin for the LiveTable tag cloud feature.
@@ -144,14 +144,12 @@ class LiveTableResultsTest extends PageTest
 
     static Stream<Arguments> versionOrders()
     {
-        String fullDetailedWarning = "Deprecated usage of method [org.apache.velocity.tools.generic.MathTool.toInteger]"
-            + " in xwiki:QA.LiveTableResultsFullDetailed@53,26";
         return Stream.of(
-            arguments("LiveTableResults", "product", "asc", emptyList()),
-            arguments("LiveTableResults", "java", "desc", emptyList()),
-            arguments("LiveTableResults", "servletContainer", "asc", emptyList()),
-            arguments("LiveTableResultsFullDetailed", "product", "asc", singletonList(fullDetailedWarning)),
-            arguments("LiveTableResultsFullDetailed", "product", "desc", singletonList(fullDetailedWarning)));
+            arguments("LiveTableResults", "product", "asc"),
+            arguments("LiveTableResults", "java", "desc"),
+            arguments("LiveTableResults", "servletContainer", "asc"),
+            arguments("LiveTableResultsFullDetailed", "product", "asc"),
+            arguments("LiveTableResultsFullDetailed", "product", "desc"));
     }
 
     /**
@@ -160,8 +158,8 @@ class LiveTableResultsTest extends PageTest
      */
     @ParameterizedTest
     @MethodSource("versionOrders")
-    void versionOrderMatchesHibernateFunctionTemplates(String page, String sortColumn, String direction,
-        List<String> expectedWarnings) throws Exception
+    void versionOrderMatchesHibernateFunctionTemplates(String page, String sortColumn, String direction)
+        throws Exception
     {
         this.request.put("testSpace", "Space");
         this.request.put("test", "Space.Test");
@@ -171,15 +169,7 @@ class LiveTableResultsTest extends PageTest
 
         renderPage(new DocumentReference("xwiki", "QA", page));
 
-        // QA.LiveTableResults uses HQL and QA.LiveTableResultsFullDetailed uses XWQL.
-        ArgumentCaptor<String> statementCaptor = ArgumentCaptor.forClass(String.class);
-        verify(this.queryService, atLeast(0)).hql(statementCaptor.capture());
-        verify(this.queryService, atLeast(0)).xwql(statementCaptor.capture());
-        assertVersionOrder(statementCaptor.getAllValues());
-
-        for (int i = 0; i < expectedWarnings.size(); i++) {
-            assertEquals(expectedWarnings.get(i), this.logCapture.getMessage(i));
-        }
+        assertVersionOrder(this.statements);
     }
 
     /**
